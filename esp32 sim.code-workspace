@@ -1,0 +1,12 @@
+{
+	"folders": [
+		{
+			"path": "../../OneDrive/Desktop/esp32 sim"
+		},
+		{
+			"name": "bpm-gps",
+			"path": "."
+		}
+	],
+	"settings": {}
+}
