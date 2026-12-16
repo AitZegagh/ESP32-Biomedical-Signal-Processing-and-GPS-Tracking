@@ -22,6 +22,32 @@ void writeRegister(uint8_t reg, uint8_t value)
   Wire.endTransmission();
 }
 
+uint32_t ReadFifo() // need minimum 18 bits
+{
+  Wire.beginTransmission(MAX_ADDR);
+  Wire.write(0x07); // RED_ADDR de FIFO Data Register
+  Wire.endTransmission(false);
+  Wire.requestFrom(MAX_ADDR, 3); // Each sample is 3 bytes of data per channel
+  if (Wire.available() < 3)
+  {
+    Serial.println("I2C read error");
+    return UINT32_MAX; // adc cant handle more
+  }
+  uint8_t byte1 = Wire.read();
+  uint8_t byte2 = Wire.read();
+  uint8_t byte3 = Wire.read();
+
+  // now we recontruct the 18 bits data
+
+  uint32_t Sample = 0;
+  Sample |= uint32_t(byte1 << 16);
+  Sample |= uint32_t(byte2 << 8);
+  Sample |= uint32_t(byte3);
+  Sample &= 0x3FFFF; // mask the rest of the unused bits
+
+  return Sample;
+}
+
 void setup()
 {
   Serial.begin(115200);
@@ -30,24 +56,43 @@ void setup()
   uint8_t Srate = 0b001;
   uint8_t PulseWidth = 0b11;
   Wire.begin(SDA_PIN, SCL_PIN, 100000); // freq
-
-  writeRegister(0x0A, ADCRange << 5);
-  writeRegister(0x0A, Srate << 2);
-  writeRegister(0x0A, PulseWidth);
+  // configuring the adc range, sample rate and pw
+  uint8_t config = 0;
+  config |= ADCRange << 5;
+  config |= Srate << 2;
+  config |= PulseWidth;
+  writeRegister(0x0A, config);
   writeRegister(0x09, 0x02); // Configuring mode 1 which is heart rate mode
   writeRegister(0x0C, 0x32); // configure the red led current (around 10 ma)
+                             // clearing fifo pointers
+  writeRegister(0x04, 0x00); // w/r ptr
+  writeRegister(0x05, 0x00); // overflow ptr
+  writeRegister(0x06, 0x00); // read ptr
 }
 
 void loop()
 {
-  Serial.print("Mode: 0x");
-  Serial.println(ReadRegister(0x09), HEX);
 
-  Serial.print("LED current: 0x");
-  Serial.println(ReadRegister(0x0C), HEX);
+  uint8_t WritePtr = ReadRegister(0x04);
+  uint8_t OverflowPtr = ReadRegister(0x05);
+  uint8_t ReadPtr = ReadRegister(0x06);
 
-  Serial.print("ADC configuration: 0x");
-  Serial.println(ReadRegister(0x0A), HEX);
+  if (OverflowPtr > 31 || WritePtr > 31 || ReadPtr > 31)
+  {
+    Serial.println("Invalid FIFO register read");
+    delay(100);
+    return;
+  }
 
-  delay(1000);
+  if (WritePtr != ReadPtr || OverflowPtr > 0)
+  {
+    uint32_t sample = ReadFifo();
+    if (sample != UINT32_MAX)
+    {
+      Serial.println(sample, HEX);
+    }
+  }
+  delay(10);
+
+  // uint8_t available = (WritePtr - ReadPtr + 32) % 32;
 }
