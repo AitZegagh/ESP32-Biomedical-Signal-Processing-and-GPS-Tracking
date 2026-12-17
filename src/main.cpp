@@ -89,7 +89,7 @@ void loop()
     uint32_t sample = ReadFifo();
     if (sample != UINT32_MAX)
     {
-      Serial.println(sample, HEX);
+      Serial.println(sample);
     }
   }
   delay(10);
