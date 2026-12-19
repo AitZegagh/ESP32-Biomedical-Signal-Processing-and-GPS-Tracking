@@ -1,5 +1,6 @@
 #include <Arduino.h>
 #include <Wire.h>
+#include <arduinoFFT.h>
 #define SDA_PIN 4
 #define SCL_PIN 5
 #define MAX_ADDR 0x57 // l'adresse I2C du MAX30101 définie par le fabricant.
@@ -7,7 +8,7 @@
 uint8_t ReadRegister(uint8_t reg)
 {
   Wire.beginTransmission(MAX_ADDR);
-  Wire.write(reg); // part id defined by the manufacturer
+  Wire.write(reg); // which register to read
   Wire.endTransmission(false);
   Wire.requestFrom(MAX_ADDR, 1); // request 1 byte
 
@@ -25,7 +26,7 @@ void writeRegister(uint8_t reg, uint8_t value)
 uint32_t ReadFifo() // need minimum 18 bits
 {
   Wire.beginTransmission(MAX_ADDR);
-  Wire.write(0x07); // RED_ADDR de FIFO Data Register
+  Wire.write(0x07); // FIFO Data Register
   Wire.endTransmission(false);
   Wire.requestFrom(MAX_ADDR, 3); // Each sample is 3 bytes of data per channel
   if (Wire.available() < 3)
@@ -50,12 +51,10 @@ uint32_t ReadFifo() // need minimum 18 bits
 
 const uint16_t N = 1024;
 const float fs = 100.0;
-float samples[N];
+float samples[N]; // declaring the circular buffer
 uint16_t sampleIndex = 0;
 uint16_t sampleNew = 0;
 bool bufferFull = false;
-
-float AC[N]; // to remove the DC component from the signal
 
 // implementing butterworth filter using the coefs we calculated in python
 const double b[5] = {
@@ -72,7 +71,20 @@ const double a[5] = {
     -3.1439450518317096,
     0.7327260303718163};
 
-double filteredSignal[N];
+double xmem[5] = {0}; // for storing the raw measurement received from MAX30101
+double ymem[5] = {0}; // for storing the filtered measurement calculed by the esp32
+
+float hannWindow[N];     // implementing hann window
+float windowedSignal[N]; // final filtered ppg signal
+
+// now to implement the FFT
+
+float vImag[N] = {0}; // initialize the img part of the fft
+ArduinoFFT<float> FFT(windowedSignal, vImag, N, fs);
+
+const uint32_t fingerOnlimit = 50000;
+const uint32_t fingerOfflimit = 30000;
+bool fingerDetected = false;
 
 void setup()
 {
@@ -88,12 +100,19 @@ void setup()
   config |= Srate << 2;
   config |= PulseWidth;
   writeRegister(0x0A, config);
+
   writeRegister(0x09, 0x02); // Configuring mode 1 which is heart rate mode
-  writeRegister(0x0C, 0x32); // configure the red led current (around 10 ma)
+  writeRegister(0x0C, 0x32); // configure the red led current (around 10 mA)
                              // clearing fifo pointers
   writeRegister(0x04, 0x00); // w/r ptr
   writeRegister(0x05, 0x00); // overflow ptr
   writeRegister(0x06, 0x00); // read ptr
+
+  // calculate hann window coefficients
+  for (uint16_t n = 0; n < N; n++)
+  {
+    hannWindow[n] = 0.5 * (1.0 - cos(2.0 * PI * n / (N - 1)));
+  }
 }
 
 void loop()
@@ -112,12 +131,62 @@ void loop()
 
   if (WritePtr != ReadPtr || OverflowPtr > 0)
   {
-    uint32_t sample = ReadFifo();
-    if (sample != UINT32_MAX) // implementing circular buffer
+    uint32_t sample = ReadFifo(); // read and retrieve a sample
+    if (sample != UINT32_MAX)     // implementing circular buffer
     {
-      samples[sampleIndex] = sample;
+      if (!fingerDetected && sample > fingerOnlimit) // finger previously off and sample value  > 50000 -> finger detected
+      {
+        fingerDetected = true;
+        Serial.println("Finger detected");
+        for (uint8_t k = 0; k < 5; k++)
+        {
+          // reinitialize the memory buffers
+          // reinitialize with sample to avoid a large peak at the beginning
+          xmem[k] = sample;
+          ymem[k] = 0.0;
+        }
+      }
+
+      else if (fingerDetected && sample < fingerOfflimit) // finger previously on and sample <30000 -> finger removed
+      {
+        fingerDetected = false;
+        // to not retain the values when finger is off
+        sampleIndex = 0;
+        sampleNew = 0;
+        bufferFull = false;
+        Serial.println("Finger removed");
+      }
+
+      if (!fingerDetected) // when finger off, exit
+      {
+        return;
+      }
+
+      for (int k = 4; k > 0; k--)
+      {
+        xmem[k] = xmem[k - 1]; // discord the first measurement and shift one space to the right clearing up space
+        // space for the next measurement at position 0
+        ymem[k] = ymem[k - 1]; // same idea
+      }
+
+      xmem[0] = sample; // adding the new measurement
+      ymem[0] = 0.0;    // intializing it to 0 to calculate a new output
+
+      // the difference equation of an IIR filter
+      for (uint8_t k = 0; k <= 4; k++)
+      {
+        ymem[0] += b[k] * xmem[k];
+      }
+
+      for (uint8_t k = 1; k <= 4; k++)
+      {
+        ymem[0] -= a[k] * ymem[k];
+      }
+
+      samples[sampleIndex] = ymem[0]; // latest filtered measurement is stored in the circular buffer
+      // Serial.println(ymem[0]);
       sampleIndex++;
-      sampleNew++;
+      sampleNew++; // increase the number of new measurements received
 
       if (sampleIndex == N)
       {
@@ -125,45 +194,27 @@ void loop()
         bufferFull = true;
       }
 
-      if (bufferFull && sampleNew >= 100)
+      if (bufferFull && sampleNew >= 100) // if buffer is full and we've acquired at least 100 new measurements
       {
-        sampleNew = 0; // calculate the bpm every second, with a sampling frequency of 100, we receive 100 samples every second*
-        // to remove the dc component
-        double sum = 0;
+        sampleNew = 0;
 
-        for (uint16_t i = 0; i < N; i++)
+        for (uint16_t i = 0; i < N; i++) // loop to apply hann window
         {
-          sum += samples[i];
+          uint16_t index = (sampleIndex + i) % N;             // modulo N to restore chronological sample order
+          windowedSignal[i] = samples[index] * hannWindow[i]; // applying hann window
+          vImag[i] = 0.0;
         }
 
-        float DC = sum / N;
+        FFT.compute(FFTDirection::Forward); // configure the FFT to go from time domain to frequency domain
+        FFT.complexToMagnitude();
+        float freq = FFT.majorPeak(); // dominant frequency
+        float bpm = freq * 60.0;
+        Serial.print("Dominant frequency: ");
+        Serial.print(freq);
+        Serial.println("Hz");
 
-        for (uint16_t i = 0; i < N; i++)
-        {
-          uint16_t index = (sampleIndex + i) % N; // taking into account circular buffer
-          AC[i] = samples[index] - DC;
-        }
-        // computing butterworth equation
-        for (uint16_t n = 0; n < N; n++)
-        {
-          filteredSignal[n] = 0.0;
-
-          for (uint8_t k = 0; k <= 4 && k <= n; k++)
-          {
-            filteredSignal[n] += b[k] * AC[n - k];
-          }
-
-          for (uint8_t k = 1; k <= 4 && k <= n; k++)
-          {
-            filteredSignal[n] -= a[k] * filteredSignal[n - k];
-          }
-        }
-
-        Serial.print("DC = ");
-        Serial.println(DC);
-
-        Serial.print("Filtered sample = ");
-        Serial.println(filteredSignal[N - 1]);
+        Serial.print("BPM: ");
+        Serial.println(bpm);
       }
     }
   }
