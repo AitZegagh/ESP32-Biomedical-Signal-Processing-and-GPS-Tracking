@@ -18,9 +18,34 @@ samples=np.array(samples[300:]) #remove the first 300 samples
 
 
 t=np.arange(len(samples))/fs  
+plt.figure(figsize=(12, 6))
 plt.plot(t, samples)
 plt.title("Real time Butterworth filtering on ESP32")
 plt.xlabel("Time (s)")
 plt.ylabel("Amplitude")
 plt.grid()
+
+
+
+N = len(samples)
+
+window = np.hanning(N)
+windowed_signal = samples * window
+
+X = np.fft.rfft(windowed_signal)
+f = np.fft.rfftfreq(N, 1/fs)
+
+magnitude = np.abs(X) / np.sum(window)
+magnitude[1:-1] *= 2
+
+plt.figure(figsize=(12, 6))
+
+plt.plot(f, magnitude)
+plt.xlim(0, 5)
+plt.xlabel("Frequency (Hz)")
+plt.ylabel("Amplitude")
+plt.title("FFT of wrist PPG signal with Green LED")
+plt.grid()
+
+
 plt.show()

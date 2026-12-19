@@ -83,8 +83,8 @@ float windowedSignal[N]; // final filtered ppg signal
 float vImag[N] = {0}; // initialize the img part of the fft
 ArduinoFFT<float> FFT(windowedSignal, vImag, N, fs);
 
-const uint32_t fingerOnlimit = 50000;
-const uint32_t fingerOfflimit = 30000;
+const uint32_t wristOnlimit = 5000;
+const uint32_t wristOfflimit = 2000;
 bool fingerDetected = false;
 // to improve peak selection
 const float fMin = 0.5;
@@ -117,9 +117,12 @@ void setup()
   config |= PulseWidth;
   writeRegister(0x0A, config);
 
-  writeRegister(0x09, 0x02); // Configuring mode 1 which is heart rate mode
-  writeRegister(0x0C, 0x32); // configure the red led current (around 10 mA)
-                             // clearing fifo pointers
+  writeRegister(0x09, 0x07);       // Configuring to multi LED mode to use green led for wrist measurements
+  writeRegister(0x0E, 0x64);       // configure the green led current (around 20 mA)
+  writeRegister(0x0F, 0x00);       // LED4 current disabled
+  writeRegister(0x11, 0b00000011); // slot1 green (011 in datasheet) (first byte), slot2 disabled
+  writeRegister(0x12, 0b00000000); // slot 3 and 4 disabled
+  // clearing fifo pointers
   writeRegister(0x04, 0x00); // w/r ptr
   writeRegister(0x05, 0x00); // overflow ptr
   writeRegister(0x06, 0x00); // read ptr
@@ -153,10 +156,10 @@ void loop()
       // Serial.print("Raw ADC sample : ");
       // Serial.println(sample);
 
-      if (!fingerDetected && sample > fingerOnlimit) // finger previously off and sample value  > 50000 -> finger detected
+      if (!fingerDetected && sample > wristOnlimit)
       {
         fingerDetected = true;
-        Serial.println("Finger detected");
+        // Serial.println("Finger detected");
         for (uint8_t k = 0; k < 5; k++)
         {
           // reinitialize the memory buffers
@@ -166,7 +169,7 @@ void loop()
         }
       }
 
-      else if (fingerDetected && sample < fingerOfflimit) // finger previously on and sample <30000 -> finger removed
+      else if (fingerDetected && sample < wristOfflimit) //
       {
         fingerDetected = false;
         // to not retain the values when finger is off
@@ -176,7 +179,7 @@ void loop()
         previousBPM = 0.0;
         smoothedBPM = 0.0;
         counter = 0;
-        Serial.println("Finger removed");
+        // Serial.println("Finger removed");
       }
 
       if (!fingerDetected) // when finger off, exit
@@ -204,7 +207,7 @@ void loop()
       {
         ymem[0] -= a[k] * ymem[k];
       }
-
+      Serial.println(ymem[0]);
       // removing the first 300 measurements
       if (counter < 300)
       {
@@ -267,7 +270,7 @@ void loop()
         float SQI = peakEnergy / TotalSignalEnergy;
         if (SQI < 0.35)
         {
-          Serial.println("Poor signal quality");
+          // Serial.println("Poor signal quality");
           return;
         }
 
@@ -290,7 +293,7 @@ void loop()
         float freq = (IndexOfPeak + delta) * fs / N;
         if (freq < fMin || freq > fMax)
         {
-          Serial.println("Invalid frequency");
+          // Serial.println("Invalid frequency");
           return;
         }
         float bpm = freq * 60.0;
@@ -310,18 +313,18 @@ void loop()
           smoothedBPM = smoothingFactor * bpm + (1.0 - smoothingFactor) * smoothedBPM; // equations aux differences
         }
 
-        Serial.print("Dominant frequency: ");
-        Serial.print(freq);
-        Serial.println("Hz");
+        // Serial.print("Dominant frequency: ");
+        // Serial.print(freq);
+        // Serial.println("Hz");
 
         // Serial.print("BPM: ");
         // Serial.println(bpm);
 
-        Serial.print(" Smoothed BPM: ");
-        Serial.println(smoothedBPM);
+        // Serial.print(" Smoothed BPM: ");
+        // Serial.println(smoothedBPM);
 
-        Serial.print("SQI: ");
-        Serial.println(SQI);
+        // Serial.print("SQI: ");
+        // Serial.println(SQI);
       }
     }
   }
