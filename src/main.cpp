@@ -48,6 +48,32 @@ uint32_t ReadFifo() // need minimum 18 bits
   return Sample;
 }
 
+const uint16_t N = 1024;
+const float fs = 100.0;
+float samples[N];
+uint16_t sampleIndex = 0;
+uint16_t sampleNew = 0;
+bool bufferFull = false;
+
+float AC[N]; // to remove the DC component from the signal
+
+// implementing butterworth filter using the coefs we calculated in python
+const double b[5] = {
+    0.010432413371093414,
+    0.0,
+    -0.02086482674218683,
+    0.0,
+    0.010432413371093414};
+
+const double a[5] = {
+    1.0,
+    -3.6763755292492912,
+    5.0876482732333885,
+    -3.1439450518317096,
+    0.7327260303718163};
+
+double filteredSignal[N];
+
 void setup()
 {
   Serial.begin(115200);
@@ -87,12 +113,60 @@ void loop()
   if (WritePtr != ReadPtr || OverflowPtr > 0)
   {
     uint32_t sample = ReadFifo();
-    if (sample != UINT32_MAX)
+    if (sample != UINT32_MAX) // implementing circular buffer
     {
-      Serial.println(sample);
+      samples[sampleIndex] = sample;
+      sampleIndex++;
+      sampleNew++;
+
+      if (sampleIndex == N)
+      {
+        sampleIndex = 0;
+        bufferFull = true;
+      }
+
+      if (bufferFull && sampleNew >= 100)
+      {
+        sampleNew = 0; // calculate the bpm every second, with a sampling frequency of 100, we receive 100 samples every second*
+        // to remove the dc component
+        double sum = 0;
+
+        for (uint16_t i = 0; i < N; i++)
+        {
+          sum += samples[i];
+        }
+
+        float DC = sum / N;
+
+        for (uint16_t i = 0; i < N; i++)
+        {
+          uint16_t index = (sampleIndex + i) % N; // taking into account circular buffer
+          AC[i] = samples[index] - DC;
+        }
+        // computing butterworth equation
+        for (uint16_t n = 0; n < N; n++)
+        {
+          filteredSignal[n] = 0.0;
+
+          for (uint8_t k = 0; k <= 4 && k <= n; k++)
+          {
+            filteredSignal[n] += b[k] * AC[n - k];
+          }
+
+          for (uint8_t k = 1; k <= 4 && k <= n; k++)
+          {
+            filteredSignal[n] -= a[k] * filteredSignal[n - k];
+          }
+        }
+
+        Serial.print("DC = ");
+        Serial.println(DC);
+
+        Serial.print("Filtered sample = ");
+        Serial.println(filteredSignal[N - 1]);
+      }
     }
   }
-  delay(10);
 
   // uint8_t available = (WritePtr - ReadPtr + 32) % 32;
 }
