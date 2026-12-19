@@ -1,6 +1,7 @@
 #include <Arduino.h>
 #include <Wire.h>
 #include <arduinoFFT.h>
+#include <cmath>
 #define SDA_PIN 4
 #define SCL_PIN 5
 #define MAX_ADDR 0x57 // l'adresse I2C du MAX30101 définie par le fabricant.
@@ -85,6 +86,21 @@ ArduinoFFT<float> FFT(windowedSignal, vImag, N, fs);
 const uint32_t fingerOnlimit = 50000;
 const uint32_t fingerOfflimit = 30000;
 bool fingerDetected = false;
+// to improve peak selection
+const float fMin = 0.5;
+const float fMax = 4.0;
+const uint16_t kMin = ceil(fMin * N / fs);
+const uint16_t kMax = floor(fMax * N / fs);
+
+// to avoid abrupt changes in bpm, reject any change over 15 bpm
+float previousBPM = 0.0;
+const float MaxChange = 15.0;
+
+// lets also smooth it with EMA
+const float smoothingFactor = 0.3f; // alpha
+float smoothedBPM = 0.0f;
+
+uint16_t counter = 0; // counter for stablization time
 
 void setup()
 {
@@ -134,6 +150,9 @@ void loop()
     uint32_t sample = ReadFifo(); // read and retrieve a sample
     if (sample != UINT32_MAX)     // implementing circular buffer
     {
+      // Serial.print("Raw ADC sample : ");
+      // Serial.println(sample);
+
       if (!fingerDetected && sample > fingerOnlimit) // finger previously off and sample value  > 50000 -> finger detected
       {
         fingerDetected = true;
@@ -154,6 +173,9 @@ void loop()
         sampleIndex = 0;
         sampleNew = 0;
         bufferFull = false;
+        previousBPM = 0.0;
+        smoothedBPM = 0.0;
+        counter = 0;
         Serial.println("Finger removed");
       }
 
@@ -183,6 +205,13 @@ void loop()
         ymem[0] -= a[k] * ymem[k];
       }
 
+      // removing the first 300 measurements
+      if (counter < 300)
+      {
+        counter++;
+        return;
+      }
+
       samples[sampleIndex] = ymem[0]; // latest filtered measurement is stored in the circular buffer
       // Serial.println(ymem[0]);
       sampleIndex++;
@@ -207,14 +236,92 @@ void loop()
 
         FFT.compute(FFTDirection::Forward); // configure the FFT to go from time domain to frequency domain
         FFT.complexToMagnitude();
-        float freq = FFT.majorPeak(); // dominant frequency
+        float MaxMagnitude = 0.0;
+        uint16_t IndexOfPeak = 0;
+        double TotalSignalEnergy = 0.0;
+        for (uint16_t i = kMin; i <= kMax; i++)
+        {
+          TotalSignalEnergy += pow(windowedSignal[i], 2);
+          if (windowedSignal[i] > MaxMagnitude)
+          {
+            MaxMagnitude = windowedSignal[i];
+            IndexOfPeak = i;
+          }
+        }
+
+        if (IndexOfPeak == 0 || TotalSignalEnergy <= 0.0)
+        {
+          return;
+        }
+        // now we calculature the energy around the peak
+        double peakEnergy = 0.0;
+
+        for (uint16_t i = IndexOfPeak - 1; i <= IndexOfPeak + 1; i++)
+        {
+          if (i >= kMin && i <= kMax)
+          {
+            peakEnergy += windowedSignal[i] * windowedSignal[i];
+          }
+        }
+        // calculate signal quality index
+        float SQI = peakEnergy / TotalSignalEnergy;
+        if (SQI < 0.35)
+        {
+          Serial.println("Poor signal quality");
+          return;
+        }
+
+        // implement quadratic interpolation to improve frequency resolution and have a more accurate bpm estimation
+        // take the next and previous magnitude of the peak
+
+        if (IndexOfPeak == 0) // to avoid accessing invalid index if alpha would try windowedSignal[-1]
+        {
+          return;
+        }
+
+        float alpha = windowedSignal[IndexOfPeak - 1];
+        float beta = windowedSignal[IndexOfPeak];
+        float gamma = windowedSignal[IndexOfPeak + 1];
+
+        // calculate the interpolation offset
+        float delta = 0.5 * (alpha - gamma) / (alpha - 2.0 * beta + gamma);
+        // our estimated peak index becomes indexofPeak+delta
+
+        float freq = (IndexOfPeak + delta) * fs / N;
+        if (freq < fMin || freq > fMax)
+        {
+          Serial.println("Invalid frequency");
+          return;
+        }
         float bpm = freq * 60.0;
+
+        if (previousBPM > 0.0 && fabs(bpm - previousBPM) > MaxChange)
+        {
+          return;
+        }
+        previousBPM = bpm;
+
+        if (smoothedBPM == 0.0)
+        {
+          smoothedBPM = bpm;
+        }
+        else
+        {
+          smoothedBPM = smoothingFactor * bpm + (1.0 - smoothingFactor) * smoothedBPM; // equations aux differences
+        }
+
         Serial.print("Dominant frequency: ");
         Serial.print(freq);
         Serial.println("Hz");
 
-        Serial.print("BPM: ");
-        Serial.println(bpm);
+        // Serial.print("BPM: ");
+        // Serial.println(bpm);
+
+        Serial.print(" Smoothed BPM: ");
+        Serial.println(smoothedBPM);
+
+        Serial.print("SQI: ");
+        Serial.println(SQI);
       }
     }
   }
