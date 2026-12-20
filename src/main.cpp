@@ -12,8 +12,9 @@
 
 #define mainQUEUE_SEND_TASK_PRIORITY (tskIDLE_PRIORITY + 3)
 #define mainQUEUE_RECEIVE_TASK_PRIORITY (tskIDLE_PRIORITY + 2)
-#define mainQUEUE_SEND_PERIOD_MS pdMS_TO_TICKS(10) // fs=100hz -> Ts=10ms Period at which the acquisition task checks the FIFO
-#define mainQUEUE_LENGTH (100)                     // number of raw ppg measurement the queue can hold
+#define mainGPS_TASK_PRIORITY (tskIDLE_PRIORITY + 1) // lowest priority
+#define mainQUEUE_SEND_PERIOD_MS pdMS_TO_TICKS(10)   // fs=100hz -> Ts=10ms Period at which the acquisition task checks the FIFO
+#define mainQUEUE_LENGTH (100)                       // number of raw ppg measurement the queue can hold
 #define mainSOFTWARE_TIMER_PERIOD_MS pdMS_TO_TICKS(1000)
 
 static void vExampleTimerCallback(TimerHandle_t xTimer);
@@ -21,6 +22,7 @@ static void vExampleTimerCallback(TimerHandle_t xTimer);
 static void prvSetupHardware(void);
 static void prvQueueSendTask(void *pvParameters);
 static void prvQueueReceiveTask(void *pvParameters);
+static void prvGPSTask(void *pvparameters);
 static QueueHandle_t xQueue = NULL;
 
 namespace PPG = finger;
@@ -34,6 +36,8 @@ const bool GPSon = true;
 
 static TaskHandle_t xSendTaskHandle = NULL;
 static TaskHandle_t xReceiveTaskHandle = NULL;
+static TaskHandle_t xGPSTaskHandle = NULL;
+static SemaphoreHandle_t xI2CMutex = NULL;
 
 void setup()
 {
@@ -51,6 +55,9 @@ void setup()
   }
   Serial.println("Queue created");
 
+  xI2CMutex = xSemaphoreCreateMutex();
+  Serial.println("I2C mutex created");
+
   BaseType_t xResult;
 
   // create queue receive task
@@ -67,6 +74,22 @@ void setup()
   {
     Serial.println("Send task creation failed");
     return;
+  }
+
+  // create the gps task
+  if (GPSon)
+  {
+    xResult = xTaskCreate(prvGPSTask, "GPS", 4096, NULL, mainGPS_TASK_PRIORITY, &xGPSTaskHandle);
+
+    if (xResult != pdTRUE)
+    {
+      Serial.println("GPS task creation failed");
+      return;
+    }
+    else
+    {
+      Serial.println("GPS task created");
+    }
   }
 
   xMonitorTask = xTaskGetCurrentTaskHandle();
@@ -94,21 +117,31 @@ void loop()
 
   size_t freeHeap = xPortGetFreeHeapSize();
 
-  Serial.print("TX stack remaining : ");
-  Serial.println(txStack);
-  Serial.print("RX stack remaining : ");
-  Serial.println(rxStack);
-  Serial.print("heap remaining : ");
-  Serial.println(freeHeap);
+  // Serial.print("TX stack remaining : ");
+  // Serial.println(txStack);
+  // Serial.print("RX stack remaining : ");
+  // Serial.println(rxStack);
+  // Serial.print("heap remaining : ");
+  // Serial.println(freeHeap);
 
-  Serial.println("Samples processed : ");
+  Serial.print("Samples processed : ");
   Serial.println(sampleCount);
+
+  // if(GPSon && xGPSTaskHandle!=NULL){
+  // UBaseType_t GPSStack = uxTaskGetStackHighWaterMark(xGPSTaskHandle);
+  //  Serial.print("GPS stack remaining : ");
+  //  Serial.println(GPSStack);
+  //}
 }
 
 static void prvSetupHardware(void)
 {
   Serial.begin(115200);
   PPG::begin();
+  if (GPSon)
+  {
+    initGPS();
+  }
 }
 
 static void prvQueueSendTask(void *pvParameters)
@@ -121,8 +154,20 @@ static void prvQueueSendTask(void *pvParameters)
   for (;;)
   {
     vTaskDelayUntil(&xNextWakeTime, mainQUEUE_SEND_PERIOD_MS); // wait til next acquisition period
-    while (PPG::ReadSample(sample))
+
+    while (true)
     {
+      xSemaphoreTake(xI2CMutex, portMAX_DELAY); // acquire exclusive access to the I2C bus
+
+      bool available = PPG::ReadSample(sample);
+
+      xSemaphoreGive(xI2CMutex); // allow other tasks to access the I2C bus
+
+      if (!available)
+      {
+        break;
+      }
+
       xQueueSend(xQueue, &sample, 0);
     }
   }
@@ -144,4 +189,21 @@ static void vExampleTimerCallback(TimerHandle_t xTimer)
 {
   // Notify the monitoring task every second
   xTaskNotifyGive(xMonitorTask);
+}
+
+static void prvGPSTask(void *pvparameters)
+{
+  for (;;)
+  {
+    if (xSemaphoreTake(xI2CMutex, portMAX_DELAY) == pdTRUE)
+    {
+      readGPS();
+
+      xSemaphoreGive(xI2CMutex);
+
+      updateGPS();
+    }
+
+    vTaskDelay(1);
+  }
 }

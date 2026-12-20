@@ -14,10 +14,13 @@ void initGPS()
     GPS.begin(GPS_ADDR);
 }
 
-void updateGPS()
+void readGPS()
 {
     GPS.read();
+}
 
+void updateGPS()
+{
     if (GPS.newNMEAreceived()) // check wether a complete message has arrived
     {
         char *sentence = GPS.lastNMEA();
