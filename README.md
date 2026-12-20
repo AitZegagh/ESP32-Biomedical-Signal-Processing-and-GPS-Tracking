@@ -224,6 +224,24 @@ Send the heart rate and GPS position to a phone over BLE, then have a phone app 
 Implement a battery power system and finally a custom PCB
 
 
+## 7. References and Resources
+
+### Hardware documentation and datasheets
+
+- [ESP32-C3-DevKitM-1 User Guide](https://docs.espressif.com/projects/esp-dev-kits/en/latest/esp32c3/esp32-c3-devkitm-1/user_guide.html)
+- [MAX30101 Datasheet](https://www.analog.com/media/en/technical-documentation/data-sheets/MAX30101.pdf)
+- [PA1010D GPS Datasheet](https://cdn-learn.adafruit.com/assets/assets/000/084/295/original/CD_PA1010D_Datasheet_v.03.pdf)
+- [Adafruit Mini GPS PA1010D Documentation](https://learn.adafruit.com/adafruit-mini-gps-pa1010d-module)
+
+### Embedded libraries
+
+| Library | Usage |
+|---------|-------|
+| [Arduino-ESP32](https://github.com/espressif/arduino-esp32) | ESP32 framework, I2C and serial communication |
+| [ArduinoFFT](https://github.com/kosme/arduinoFFT) | Fast Fourier Transform |
+| [SparkFun MAX3010x](https://github.com/sparkfun/SparkFun_MAX3010x_Sensor_Library) | Heartbeat detection for comparison with my own algorithm |
+| [Adafruit GPS](https://github.com/adafruit/Adafruit_GPS) | GPS communication and NMEA parsing |
+
 
 
 
